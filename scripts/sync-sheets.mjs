@@ -140,6 +140,34 @@ function normalizeDate(v) {
   return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
 }
 
+/**
+ * Turn a Google Form "타임스탬프"/"Timestamp" cell into a compact sortable
+ * `YYYYMMDDHHmmss` string, or "" when it can't be read. Handles the Korean
+ * ("2026. 12. 1 오후 3:12:45"), ISO ("2026-12-01 15:12:45") and US
+ * ("12/1/2026 15:12:45") display formats the CSV export uses.
+ */
+function parseTimestamp(v) {
+  const s = clean(v);
+  let y, mo, d, ampm, h, mi, se;
+  let m = s.match(
+    /^(\d{4})\s*[-./]\s*(\d{1,2})\s*[-./]\s*(\d{1,2})\.?\s*(오전|오후|AM|PM)?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?/i,
+  );
+  if (m) {
+    [, y, mo, d, , h, mi, se] = m;
+    ampm = m[4] || m[8];
+  } else {
+    m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?/i);
+    if (!m) return "";
+    [, mo, d, y, h, mi, se, ampm] = m;
+  }
+  let hour = Number(h);
+  const half = (ampm ?? "").toUpperCase();
+  if ((half === "PM" || half === "오후") && hour < 12) hour += 12;
+  if ((half === "AM" || half === "오전") && hour === 12) hour = 0;
+  const two = (x) => String(Number(x ?? 0)).padStart(2, "0");
+  return `${y}${two(mo)}${two(d)}${two(hour)}${two(mi)}${two(se)}`;
+}
+
 /** Collapse whitespace so "A  B" and "A B " count as the same title. */
 const titleKey = (s) => clean(s).replace(/\s+/g, " ").toLowerCase();
 
@@ -155,7 +183,7 @@ function checkImage(dataset, label, img) {
   if (/^https?:\/\/(drive|docs)\.google\.com\//i.test(v)) {
     warn(
       dataset,
-      `"${label}": image is a Google Drive link (${v}) — upload the file to public/images/ and enter its /images/... path instead.`,
+      `"${label}": 이미지 칸에 구글 드라이브 링크가 있습니다. 파일을 public/images/에 올리고 /images/... 경로를 적어 주세요.`,
     );
     return "";
   }
@@ -163,12 +191,15 @@ function checkImage(dataset, label, img) {
   if (!v.startsWith("/")) {
     warn(
       dataset,
-      `"${label}": image path "${v}" must start with "/" (e.g. /images/news/file.jpg).`,
+      `"${label}": 이미지 경로 "${v}"는 "/"로 시작해야 합니다 (예: /images/news/file.jpg).`,
     );
     return "";
   }
   if (!existsSync(resolve(publicDir, "." + decodeURI(v)))) {
-    warn(dataset, `"${label}": image "${v}" does not exist in public/ — upload it first.`);
+    warn(
+      dataset,
+      `"${label}": 이미지 "${v}"가 저장소에 없습니다. 먼저 public${v} 위치에 올려 주세요.`,
+    );
     return "";
   }
   return v;
@@ -203,7 +234,10 @@ function transformPeople(rows) {
       const status = clean(r["상태"]);
       const mapped = STATUS_ROLE[status];
       if (!mapped)
-        warn("people", `"${clean(r["영문명"])}": unknown 상태 "${status}" — treated as 석사 졸업.`);
+        warn(
+          "people",
+          `"${clean(r["영문명"])}": 상태 "${status}"는 알 수 없는 값이라 석사 졸업으로 처리했습니다.`,
+        );
       const { role, alumniDegree } = mapped || { role: "alumni", alumniDegree: "ma" };
       const nameKo = clean(r["한국어명"]);
       const p = {
@@ -269,7 +303,7 @@ function transformPublications(rows) {
       if (!PUB_TYPES.includes(type)) {
         warn(
           "publications",
-          `"${title}": unknown type "${clean(r["type"])}" — expected journal/conference/book; using journal.`,
+          `"${title}": 논문 유형 "${clean(r["type"])}"을 알 수 없어 journal로 처리했습니다 (journal/conference/book 중 하나).`,
         );
         type = "journal";
       }
@@ -296,7 +330,8 @@ function transformPublications(rows) {
       }
 
       const year = Number(clean(r["year"])) || 0;
-      if (!year) warn("publications", `"${title}": missing or invalid year "${clean(r["year"])}".`);
+      if (!year)
+        warn("publications", `"${title}": 연도 "${clean(r["year"])}"가 비었거나 숫자가 아닙니다.`);
       const pub = {
         id: clean(r["id"]),
         title,
@@ -308,19 +343,28 @@ function transformPublications(rows) {
       if (badges.length) pub.badges = badges;
       const doi = stripDoi(r["doi"]);
       if (doi && !/^10\.\S+\/\S+/.test(doi))
-        warn("publications", `"${title}": DOI "${doi}" doesn't look like a DOI (10.xxxx/...).`);
+        warn("publications", `"${title}": DOI "${doi}"가 DOI 형식(10.xxxx/...)이 아닙니다.`);
       if (doi) pub.doi = doi;
       put(pub, "pdf", r["pdf"]);
       put(pub, "acmdl", r["acmdl"]);
       put(pub, "website", r["website"]);
+      // Form submission time, used below for a stable id (not written to JSON).
+      const stamp = parseTimestamp(r["타임스탬프"] ?? r["Timestamp"]);
+      if (stamp) Object.defineProperty(pub, "stamp", { value: stamp, enumerable: false });
       return pub;
     });
 
-  // Auto-assign scheme ids (YYYY-<t>-NNN) to rows with a blank id (e.g. form
-  // submissions), continuing the sequence after the highest explicit number for
-  // that year+type, in row order — so newer entries get higher numbers. The id
-  // isn't shown on the site but drives ordering (newest-first) and Projects'
-  // related-publication links.
+  // Rows with a blank id get one automatically. The id isn't shown on the site
+  // but drives ordering (newest-first, by id descending) and Projects' related-
+  // publication links, so it must not change when OTHER rows are added/removed.
+  //  - Form rows: YYYY-<t>-f<submission time>, e.g. 2026-j-f20261201151245.
+  //    "f" sorts after digits, so form entries stay above the hand-numbered
+  //    ones of the same year+type, newest submission first.
+  //  - Other blank rows (no timestamp): continue the YYYY-<t>-NNN sequence after
+  //    the highest explicit number for that year+type, in row order.
+  for (const p of pubs) {
+    if (!p.id && p.stamp) p.id = `${p.year}-${p.type[0]}-f${p.stamp}`;
+  }
   const maxSeq = {};
   for (const p of pubs) {
     const m = p.id.match(/^(\d{4})-([a-z])-0*(\d+)$/i);
@@ -340,13 +384,13 @@ function transformPublications(rows) {
   const seenIds = new Set();
   const seenTitles = new Map();
   for (const p of pubs) {
-    if (seenIds.has(p.id)) warn("publications", `duplicate id "${p.id}" ("${p.title}").`);
+    if (seenIds.has(p.id)) warn("publications", `id "${p.id}"가 두 번 쓰였습니다 ("${p.title}").`);
     seenIds.add(p.id);
     const k = titleKey(p.title);
     if (seenTitles.has(k))
       warn(
         "publications",
-        `"${p.title}" appears twice (ids ${seenTitles.get(k)} and ${p.id}) — delete one of the rows.`,
+        `"${p.title}" 논문이 두 번 있습니다 (id ${seenTitles.get(k)}, ${p.id}). 한 행을 지워 주세요.`,
       );
     seenTitles.set(k, p.id);
   }
@@ -398,7 +442,7 @@ function assignNewsSlugs(items) {
     if (seen.has(item.slug))
       warn(
         "news",
-        `"${item.title}": URL slug "${item.slug}" is used twice — set a different slug.`,
+        `"${item.title}": 주소(slug) "${item.slug}"가 두 소식에 겹칩니다. slug 칸에 다른 값을 적어 주세요.`,
       );
     seen.add(item.slug);
   }
@@ -427,7 +471,7 @@ async function fetchDrivePhoto(title, upload) {
   const link = upload.split(/[,\s]+/).find(Boolean) ?? "";
   const id = driveFileId(link);
   if (!id) {
-    warn("news", `"${title}": 뉴스 사진 "${upload}" is not a Google Drive link.`);
+    warn("news", `"${title}": 뉴스 사진 칸의 값이 구글 드라이브 링크가 아닙니다.`);
     return "";
   }
   let res;
@@ -437,15 +481,18 @@ async function fetchDrivePhoto(title, upload) {
       signal: AbortSignal.timeout(30_000),
     });
   } catch (err) {
-    warn("news", `"${title}": could not download the form photo (${err.message}).`);
+    warn(
+      "news",
+      `"${title}": 폼으로 올린 사진을 받아 오지 못했습니다 (${err.message}). 다음 배포 때 다시 시도합니다.`,
+    );
     return "";
   }
   const type = (res.headers.get("content-type") ?? "").split(";")[0].trim();
   if (!res.ok || !type.startsWith("image/")) {
     warn(
       "news",
-      `"${title}": the form photo isn't publicly readable (HTTP ${res.status}, ${type || "no type"}). ` +
-        `Share the form's upload folder in Google Drive as "Anyone with the link: Viewer", or fill 썸네일 by hand.`,
+      `"${title}": 폼으로 올린 사진을 열 수 없습니다 (HTTP ${res.status}). ` +
+        `구글 드라이브의 폼 사진 폴더를 "링크가 있는 모든 사용자 · 뷰어"로 공유하거나, 썸네일 칸을 직접 채워 주세요.`,
     );
     return "";
   }
@@ -460,8 +507,8 @@ async function fetchDrivePhoto(title, upload) {
     } catch {
       warn(
         "news",
-        `"${title}": the form photo is ${type}, which browsers can't show (e.g. iPhone HEIC). ` +
-          `Ask for a JPG/PNG, or fill 썸네일 by hand.`,
+        `"${title}": 폼으로 올린 사진이 ${type} 형식이라 브라우저에서 보이지 않습니다 (예: iPhone HEIC). ` +
+          `JPG/PNG로 다시 받거나 썸네일 칸을 직접 채워 주세요.`,
       );
       return "";
     }
@@ -505,7 +552,7 @@ async function transformNews(rows) {
       // Without a date the item can't be sorted or given a URL — leave it out.
       warn(
         "news",
-        `"${m.title}": missing or invalid 날짜 "${m.date ?? ""}" (use YYYY-MM-DD) — skipped.`,
+        `"${m.title}": 날짜 "${m.date ?? ""}"가 비었거나 형식이 틀려 게시하지 않았습니다 (YYYY-MM-DD).`,
       );
       continue;
     }
@@ -537,19 +584,47 @@ const REQUIRED_HEADERS = {
   news: ["제목", "날짜"],
 };
 
-/** Checks that span datasets; run on the final data (fresh or kept). */
-function validateCrossRefs(data) {
-  const pubIds = new Set((data.publications ?? []).map((p) => p.id));
+/**
+ * Resolve Projects' 연관 논문 entries, which may be a publication id OR its
+ * title (titles are easier to look up, and survive id changes). Titles are
+ * replaced by the matching id in place. Runs on the final data (fresh or kept).
+ * Returns true when any project was changed.
+ */
+function resolveRelatedPubs(data) {
+  const pubs = data.publications ?? [];
+  const pubIds = new Set(pubs.map((p) => p.id));
+  const idByTitle = new Map(pubs.map((p) => [titleKey(p.title), p.id]));
+  let changed = false;
   for (const proj of data.projects ?? []) {
-    for (const id of proj.relatedPubIds ?? []) {
-      if (!pubIds.has(id))
+    if (!proj.relatedPubIds) continue;
+    const resolved = [];
+    for (const ref of proj.relatedPubIds) {
+      if (pubIds.has(ref)) resolved.push(ref);
+      else if (idByTitle.has(titleKey(ref))) {
+        resolved.push(idByTitle.get(titleKey(ref)));
+        changed = true;
+      } else
         warn(
           "projects",
-          `"${proj.titleKo || proj.titleEn}": 연관 논문 ID "${id}" matches no publication.`,
+          `"${proj.titleKo || proj.titleEn}": 연관 논문 "${ref}"와 같은 id나 제목의 논문이 없습니다.`,
         );
     }
+    proj.relatedPubIds = resolved;
   }
+  return changed;
 }
+
+// A summary of the last sync, published with the site as /sync-report.json so
+// the Google Sheet's Apps Script (scripts/apps-script/Code.gs) can show the
+// warnings in a "점검 결과" tab and email them — no GitHub needed to see them.
+const REPORT_PATH = resolve(publicDir, "sync-report.json");
+
+const DATASET_KO = {
+  people: "People",
+  projects: "Projects",
+  publications: "Publications",
+  news: "News",
+};
 
 // --- config -------------------------------------------------------------------
 /**
@@ -634,7 +709,7 @@ async function loadDatasetRows(key, tabs, spreadsheetId, gidByName) {
       if (!tabHeaders.has(h))
         warn(
           key,
-          `tab "${name}" has no column "${h}" (mapped to "${columns[h]}") — was the form question renamed? Update scripts/sheets.config.json.`,
+          `"${name}" 탭에 "${h}" 열이 없습니다. 폼 질문 제목을 바꿨다면 scripts/sheets.config.json도 같이 고쳐야 합니다.`,
         );
     }
     const mapped = applyColumns(rows, columns);
@@ -667,6 +742,7 @@ async function main() {
 
   let anyChange = false;
   const finalData = {};
+  const counts = {};
   for (const [key, spec] of Object.entries(config.tabs)) {
     const outPath = resolve(genDir, `${key}.json`);
     const prev = existsSync(outPath) ? readFileSync(outPath, "utf8") : "";
@@ -683,16 +759,42 @@ async function main() {
         anyChange = true;
       }
       finalData[key] = data;
+      counts[key] = data.length;
       console.log(
         `[sync] ${key}: ${data.length} rows from ${tabs.map((t) => `"${t.name}"`).join(" + ")}` +
           (next !== prev ? " (updated)" : " (unchanged)"),
       );
     } catch (err) {
-      warn(key, `sync FAILED (${err.message}) — kept the existing ${key}.json.`);
+      warn(key, `시트를 읽지 못해 이 데이터는 직전 내용을 그대로 씁니다 (${err.message}).`);
       if (prev) finalData[key] = JSON.parse(prev);
     }
   }
-  validateCrossRefs(finalData);
+  if (resolveRelatedPubs(finalData) && finalData.projects) {
+    const outPath = resolve(genDir, "projects.json");
+    writeFileSync(outPath, JSON.stringify(finalData.projects, null, 2) + "\n", "utf8");
+    anyChange = true;
+  }
+
+  writeFileSync(
+    REPORT_PATH,
+    JSON.stringify(
+      {
+        generatedAt: new Date().toISOString(),
+        datasets: Object.keys(config.tabs).map((key) => ({
+          name: DATASET_KO[key] ?? key,
+          ok: key in counts,
+          rows: counts[key] ?? (finalData[key] ?? []).length,
+        })),
+        warnings: warnings.map(({ dataset, message }) => ({
+          dataset: DATASET_KO[dataset] ?? dataset,
+          message,
+        })),
+      },
+      null,
+      2,
+    ) + "\n",
+    "utf8",
+  );
 
   for (const { dataset, message } of warnings) {
     // `::warning::` lines become annotations on the GitHub Actions run summary.
@@ -715,6 +817,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 
 export {
   parseCSV,
+  parseTimestamp,
   normalizeDate,
   applyColumns,
   datasetTabs,

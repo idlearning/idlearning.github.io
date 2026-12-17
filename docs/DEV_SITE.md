@@ -106,6 +106,7 @@ ssh-keygen -t ed25519 -C "deploy dev-site" -f dev-site-deploy-key
 
 ### 콘텐츠(구글 시트)
 
-- 구글 시트 콘텐츠는 dev와 무관하게 실제 사이트(`main`)에 매시간 자동 반영됩니다.
+- 구글 시트 콘텐츠는 dev와 무관하게 실제 사이트(`main`)에 자동 반영됩니다 (시트의 Apps Script,
+  예비로 GitHub 예약 배포).
 - dev 사이트의 콘텐츠는 `dev`에 push하거나 Actions 탭에서 **Deploy dev site**를 수동 실행할
   때만 갱신되므로, 실제 사이트보다 조금 오래된 내용일 수 있습니다 (정상).
