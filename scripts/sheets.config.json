@@ -1,7 +1,16 @@
 {
   "spreadsheetId": "1UsZZQFn2i5p64u7jmE2l3lFy7ROo0niYemm0AHO7NUI",
   "tabs": {
-    "people": "People",
+    "people": [
+      "People",
+      {
+        "name": "People-Form",
+        "optional": true,
+        "columns": {
+          "프로필 사진": "사진 업로드"
+        }
+      }
+    ],
     "projects": "Projects",
     "publications": [
       "(수정 X) Pub-Manual",

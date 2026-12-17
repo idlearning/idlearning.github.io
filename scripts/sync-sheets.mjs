@@ -214,7 +214,58 @@ const STATUS_ROLE = {
   "석사 졸업": { role: "alumni", alumniDegree: "ma" },
 };
 
-function transformPeople(rows) {
+/**
+ * Parse an admission-semester cell into a sortable number (year * 10 + term,
+ * term 1 = spring, 2 = fall), or 0 when it can't be read. Accepts what people
+ * tend to type or pick in a form: "2024-1", "2024년 1학기", "2024 봄", "2024
+ * Spring", "2024 가을학기", "2024 후기", or a date/month like "2024.09"
+ * (March–August = spring, September–December = fall).
+ */
+function parseSemester(v) {
+  const s = clean(v).toLowerCase();
+  const ym = s.match(/(\d{4})/);
+  if (!ym) return 0;
+  const year = Number(ym[1]);
+  const rest = s.slice(ym.index + 4);
+  let term = 0;
+  if (/봄|spring|전기|상반기/.test(rest)) term = 1;
+  else if (/가을|fall|autumn|후기|하반기/.test(rest)) term = 2;
+  else {
+    const n = rest.match(/(\d{1,2})/);
+    if (n) {
+      const k = Number(n[1]);
+      // "1"/"2" = semester number; otherwise a month (Mar–Aug spring, else fall).
+      if (k === 1 || k === 2) term = k;
+      else if (k >= 3 && k <= 8) term = 1;
+      else if (k >= 9 && k <= 12) term = 2;
+    }
+  }
+  return term ? year * 10 + term : 0;
+}
+
+const STUDENT_ROLES = new Set(["doctoral", "masters"]);
+const koCollator = new Intl.Collator("ko");
+
+// People rows can come from the hand-edited People tab AND the People-Form
+// response tab. Rows for the same person (영문명 + 상태) are merged field by field;
+// a non-empty value from a LATER row/tab wins, so a form re-submission corrects
+// the earlier entry. (A student who is also an alumna keeps two separate rows,
+// since their 상태 differs.)
+//
+// Current students are ordered by 입학 학기 (earliest first), then by name
+// (Korean name in 가나다 order; English name for international students).
+// Everyone else keeps the sheet's row order.
+async function transformPeople(rows) {
+  const byKey = new Map();
+  for (const r of rows) {
+    const nameEn = clean(r["영문명"]);
+    if (!nameEn) continue;
+    const k = `${titleKey(nameEn)}|${clean(r["상태"])}`;
+    const prev = byKey.get(k) ?? {};
+    for (const [f, v] of Object.entries(r)) if (clean(v)) prev[f] = v;
+    byKey.set(k, prev);
+  }
+
   const usedIds = new Set();
   const makeId = (nameEn, role) => {
     let base = slug(nameEn);
@@ -228,46 +279,75 @@ function transformPeople(rows) {
     usedIds.add(candidate);
     return candidate;
   };
-  return rows
-    .filter((r) => clean(r["영문명"]))
-    .map((r) => {
-      const status = clean(r["상태"]);
-      const mapped = STATUS_ROLE[status];
-      if (!mapped)
-        warn(
-          "people",
-          `"${clean(r["영문명"])}": 상태 "${status}"는 알 수 없는 값이라 석사 졸업으로 처리했습니다.`,
-        );
-      const { role, alumniDegree } = mapped || { role: "alumni", alumniDegree: "ma" };
-      const nameKo = clean(r["한국어명"]);
-      const p = {
-        id: makeId(r["영문명"], role),
-        nameEn: clean(r["영문명"]),
-        role,
-      };
-      if (nameKo) p.nameKo = nameKo;
-      else if (role !== "professor") p.international = true;
-      put(p, "email", r["이메일"]);
-      put(p, "img", checkImage("people", p.nameEn, r["사진"] || r["사진 URL"] || r["photo"]));
-      put(p, "interests", r["관심분야"]);
-      const edu = splitLines(r["교육 및 경력"]);
-      if (edu.length) p.education = edu;
-      put(p, "thesis", r["석사학위논문"]);
-      put(p, "thesisUrl", r["석사학위논문 링크"]);
-      put(p, "affiliation", r["소속"]);
-      put(p, "dissertation", r["학위논문"]);
-      put(p, "dissertationUrl", r["학위논문 링크"]);
-      if (alumniDegree) p.alumniDegree = alumniDegree;
-      const gy = clean(r["졸업연도"]);
-      if (gy && !Number.isNaN(Number(gy))) p.gradYear = Number(gy);
-      put(p, "scholar", r["구글 스칼라"]);
-      put(p, "homepage", r["개인 홈페이지"]);
-      const aliases = splitLines(r["논문 표기 이름"]).filter(
-        (a) => a !== p.nameEn && a !== p.nameKo,
+
+  const people = [];
+  const noSemester = [];
+  for (const r of byKey.values()) {
+    const status = clean(r["상태"]);
+    const mapped = STATUS_ROLE[status];
+    if (!mapped)
+      warn(
+        "people",
+        `"${clean(r["영문명"])}": 상태 "${status}"는 알 수 없는 값이라 석사 졸업으로 처리했습니다.`,
       );
-      if (aliases.length) p.aliases = aliases;
-      return p;
-    });
+    const { role, alumniDegree } = mapped || { role: "alumni", alumniDegree: "ma" };
+    const nameKo = clean(r["한국어명"]);
+    const p = {
+      id: makeId(r["영문명"], role),
+      nameEn: clean(r["영문명"]),
+      role,
+    };
+    if (nameKo) p.nameKo = nameKo;
+    else if (role !== "professor") p.international = true;
+    put(p, "email", r["이메일"]);
+    let img = clean(r["사진"] || r["사진 URL"] || r["photo"]);
+    const upload = clean(r["사진 업로드"]);
+    if (!img && upload) img = await fetchDrivePhoto("people", p.nameEn, upload);
+    put(p, "img", checkImage("people", p.nameEn, img));
+    put(p, "interests", r["관심분야"]);
+    const edu = splitLines(r["교육 및 경력"]);
+    if (edu.length) p.education = edu;
+    put(p, "thesis", r["석사학위논문"]);
+    put(p, "thesisUrl", r["석사학위논문 링크"]);
+    put(p, "affiliation", r["소속"]);
+    put(p, "dissertation", r["학위논문"]);
+    put(p, "dissertationUrl", r["학위논문 링크"]);
+    if (alumniDegree) p.alumniDegree = alumniDegree;
+    const gy = clean(r["졸업연도"]);
+    if (gy && !Number.isNaN(Number(gy))) p.gradYear = Number(gy);
+    put(p, "scholar", r["구글 스칼라"]);
+    put(p, "homepage", r["개인 홈페이지"]);
+    const aliases = splitLines(r["논문 표기 이름"]).filter((a) => a !== p.nameEn && a !== p.nameKo);
+    if (aliases.length) p.aliases = aliases;
+
+    // Sort key only (not written to JSON).
+    const sem = parseSemester(r["입학 학기"]);
+    if (STUDENT_ROLES.has(role) && !sem) {
+      const raw = clean(r["입학 학기"]);
+      noSemester.push(raw ? `${p.nameKo || p.nameEn}("${raw}")` : p.nameKo || p.nameEn);
+    }
+    Object.defineProperty(p, "semester", { value: sem || Infinity, enumerable: false });
+    people.push(p);
+  }
+  if (noSemester.length)
+    warn(
+      "people",
+      `입학 학기가 비었거나 읽을 수 없어 재학생 목록 맨 뒤에 표시했습니다: ${noSemester.join(", ")}. ` +
+        `People 탭의 "입학 학기" 칸에 2024-1, 2024-2처럼 적어 주세요.`,
+    );
+
+  // Reorder only the student slots; professor/alumni stay where they were.
+  const students = people
+    .filter((p) => STUDENT_ROLES.has(p.role))
+    .sort(
+      (a, b) =>
+        a.semester - b.semester ||
+        (a.semester === Infinity
+          ? 0
+          : koCollator.compare(a.nameKo || a.nameEn, b.nameKo || b.nameEn)),
+    );
+  let i = 0;
+  return people.map((p) => (STUDENT_ROLES.has(p.role) ? students[i++] : p));
 }
 
 function transformProjects(rows) {
@@ -449,11 +529,11 @@ function assignNewsSlugs(items) {
   return items;
 }
 
-// Photos uploaded through the News form live in Google Drive. They're fetched
-// at sync time into public/images/news/form/ (git-ignored, rebuilt every
-// deploy), so nobody has to download and re-upload them by hand. This needs the
-// form's upload folder shared as "Anyone with the link: Viewer".
-const FORM_PHOTO_DIR = "images/news/form";
+// Photos uploaded through the News / People forms live in Google Drive. They're
+// fetched at sync time into public/images/<dataset>/form/ (git-ignored, rebuilt
+// every deploy), so nobody has to download and re-upload them by hand. This
+// needs the form's upload folder shared as "Anyone with the link: Viewer".
+const FORM_PHOTO_DIR = { news: "images/news/form", people: "images/people/form" };
 const IMAGE_EXT = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" };
 
 /** Drive file id from an "open?id=…" / "/file/d/…/" link, or "". */
@@ -463,15 +543,17 @@ function driveFileId(link) {
 }
 
 /**
- * Download a form-uploaded Drive photo into public/images/news/form/ and return
- * its site path, or "" (with a warning) when it can't be used.
+ * Download a form-uploaded Drive photo into public/images/<dataset>/form/ and
+ * return its site path, or "" (with a warning) when it can't be used.
  */
-async function fetchDrivePhoto(title, upload) {
+async function fetchDrivePhoto(dataset, title, upload) {
+  const field = dataset === "people" ? "프로필 사진" : "뉴스 사진";
+  const fallback = dataset === "people" ? "사진" : "썸네일";
   // A file-upload answer can hold several links (comma-separated); use the first.
   const link = upload.split(/[,\s]+/).find(Boolean) ?? "";
   const id = driveFileId(link);
   if (!id) {
-    warn("news", `"${title}": 뉴스 사진 칸의 값이 구글 드라이브 링크가 아닙니다.`);
+    warn(dataset, `"${title}": ${field} 칸의 값이 구글 드라이브 링크가 아닙니다.`);
     return "";
   }
   let res;
@@ -482,7 +564,7 @@ async function fetchDrivePhoto(title, upload) {
     });
   } catch (err) {
     warn(
-      "news",
+      dataset,
       `"${title}": 폼으로 올린 사진을 받아 오지 못했습니다 (${err.message}). 다음 배포 때 다시 시도합니다.`,
     );
     return "";
@@ -490,9 +572,9 @@ async function fetchDrivePhoto(title, upload) {
   const type = (res.headers.get("content-type") ?? "").split(";")[0].trim();
   if (!res.ok || !type.startsWith("image/")) {
     warn(
-      "news",
+      dataset,
       `"${title}": 폼으로 올린 사진을 열 수 없습니다 (HTTP ${res.status}). ` +
-        `구글 드라이브의 폼 사진 폴더를 "링크가 있는 모든 사용자 · 뷰어"로 공유하거나, 썸네일 칸을 직접 채워 주세요.`,
+        `구글 드라이브의 폼 사진 폴더를 "링크가 있는 모든 사용자 · 뷰어"로 공유하거나, ${fallback} 칸을 직접 채워 주세요.`,
     );
     return "";
   }
@@ -506,17 +588,17 @@ async function fetchDrivePhoto(title, upload) {
       ext = "jpg";
     } catch {
       warn(
-        "news",
+        dataset,
         `"${title}": 폼으로 올린 사진이 ${type} 형식이라 브라우저에서 보이지 않습니다 (예: iPhone HEIC). ` +
-          `JPG/PNG로 다시 받거나 썸네일 칸을 직접 채워 주세요.`,
+          `JPG/PNG로 다시 받거나 ${fallback} 칸을 직접 채워 주세요.`,
       );
       return "";
     }
   }
-  const dir = resolve(publicDir, FORM_PHOTO_DIR);
+  const dir = resolve(publicDir, FORM_PHOTO_DIR[dataset]);
   mkdirSync(dir, { recursive: true });
   writeFileSync(resolve(dir, `${id}.${ext}`), buf);
-  return `/${FORM_PHOTO_DIR}/${id}.${ext}`;
+  return `/${FORM_PHOTO_DIR[dataset]}/${id}.${ext}`;
 }
 
 // News headers (as on the hand-edited News tab): 날짜, 제목, 국문 본문, 영문 본문,
@@ -556,7 +638,7 @@ async function transformNews(rows) {
       );
       continue;
     }
-    if (m.upload && !m.img) m.img = await fetchDrivePhoto(m.title, m.upload);
+    if (m.upload && !m.img) m.img = await fetchDrivePhoto("news", m.title, m.upload);
     const item = { title: m.title, date, img: checkImage("news", m.title, m.img) };
     put(item, "slug", m.slug);
     put(item, "contentKo", m.contentKo);
@@ -629,7 +711,8 @@ const DATASET_KO = {
 // --- config -------------------------------------------------------------------
 /**
  * Normalize `tabs` config. Each dataset is a tab name, or a list of tab names /
- * `{ "name": "...", "columns": { "<sheet header>": "<canonical header>" } }`.
+ * `{ "name": "...", "columns": { "<sheet header>": "<canonical header>" }, "optional": true }`.
+ * `optional` tabs are skipped (instead of failing the dataset) when missing.
  */
 function datasetTabs(spec) {
   const list = Array.isArray(spec) ? spec : [spec];
@@ -702,7 +785,18 @@ async function fetchCsv(spreadsheetId, tabName, gidByName) {
 async function loadDatasetRows(key, tabs, spreadsheetId, gidByName) {
   const all = [];
   const headers = new Set();
-  for (const { name, columns } of tabs) {
+  for (const { name, columns, optional } of tabs) {
+    // An optional tab (e.g. a form whose response tab isn't connected yet) is
+    // skipped only when tab discovery worked and confirms it doesn't exist. If
+    // discovery failed we can't tell, and the gviz fallback answers an unknown
+    // tab name with the FIRST tab's data, so fail the dataset instead (its
+    // previous seed is kept rather than publishing it without the form rows).
+    if (optional && gidByName?.[name] == null) {
+      if (!Object.keys(gidByName ?? {}).length)
+        throw new Error(`could not check whether optional tab "${name}" exists`);
+      console.log(`[sync] ${key}: optional tab "${name}" not found — skipped.`);
+      continue;
+    }
     const rows = parseCSV(await fetchCsv(spreadsheetId, name, gidByName));
     const tabHeaders = new Set(rows.length ? Object.keys(rows[0]) : []);
     for (const h of Object.keys(columns)) {
@@ -818,6 +912,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 export {
   parseCSV,
   parseTimestamp,
+  parseSemester,
   normalizeDate,
   applyColumns,
   datasetTabs,
