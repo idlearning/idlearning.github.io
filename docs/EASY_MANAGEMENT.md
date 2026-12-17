@@ -1,8 +1,8 @@
 # 홈페이지 콘텐츠 관리 가이드 (구글 시트/폼)
 
 이 사이트의 **People / Projects / Publications / News** 콘텐츠는 코드를 건드리지 않고
-**하나의 구글 시트**로 관리합니다. 시트를 수정하면 정해진 주기(기본 1시간)마다 자동으로,
-또는 원할 때 수동으로 사이트에 반영됩니다.
+**하나의 구글 시트**로 관리합니다. 시트를 수정하면 10~15분 안에 자동으로(아래 5번의
+Apps Script), 또는 시트 메뉴 **홈페이지 → 지금 사이트에 반영**으로 바로 사이트에 반영됩니다.
 
 동작 원리 요약:
 
@@ -16,8 +16,8 @@
 **원칙: 시트에는 입력만, 가공은 코드가.** 시트 안에 탭을 합치는 수식(QUERY/SORT/VLOOKUP)은
 필요 없습니다. 폼 응답 탭도 sync가 직접 읽습니다.
 
-> ⚠️ 정적 사이트라 시트 수정이 **즉시** 반영되지는 않습니다. 자동 반영(스케줄) 또는
-> 수동 배포(아래 6번)를 거쳐야 사이트에 나타납니다.
+> ⚠️ 정적 사이트라 시트 수정이 **즉시** 반영되지는 않습니다. 배포(자동 또는 수동)가 한 번
+> 돌아야 사이트에 나타납니다. 입력에 문제가 있으면 시트의 `점검 결과` 탭에 표시됩니다.
 
 ---
 
@@ -96,7 +96,7 @@ Publications 탭의 저자 이름은 People 탭의 `영문명`·`한국어명`�
 | `참여연구원`    |                                                    |
 | `프로젝트 설명` | 더보기에 표시                                      |
 | `이미지 URL`    | 프로젝트 썸네일(선택) — 아래 "이미지 넣는 법" 참고 |
-| `연관 논문 ID`  | 세미콜론 구분, Publications 탭의 `id`와 일치(선택) |
+| `연관 논문 ID`  | 논문 **제목** 또는 `id`, 세미콜론 구분(선택)       |
 
 **Publications 탭**
 
@@ -313,12 +313,15 @@ CDN(`cdn.imweb.me`)에 있었는데, 그쪽 구독이 끝나면 사이트 이미
 | `수상 (Award)`                   | `award`      |                                      |
 | `출판 일자`, `Early Access 여부` | (사용 안 함) |                                      |
 
-- **id는 sync가 자동으로 붙입니다.** `연도-유형첫글자-순번`(예: `2026-j-007`)이며,
-  `Pub-Manual`의 같은 연도·유형 최대 번호 다음부터 폼 응답 순서대로 매깁니다.
-  화면에는 안 보이고, 정렬(번호 큰 게 위)과 Projects의 `연관 논문 ID`에 쓰입니다.
+- **id는 sync가 자동으로 붙입니다.** 폼 응답은 `연도-유형첫글자-f제출시각`
+  (예: `2026-j-f20261201151245`)이라, 다른 응답 행을 지우거나 추가해도 **바뀌지 않습니다**.
+  화면에는 안 보이고, 정렬(폼으로 들어온 논문이 같은 연도·유형의 위쪽, 최근 제출이 맨 위)에
+  쓰입니다. (응답자가 폼에서 응답을 다시 수정하면 제출시각이 바뀌어 순서도 바뀝니다.)
+- Projects 탭의 `연관 논문 ID`에는 id 대신 **논문 제목을 그대로** 적어도 됩니다
+  (대소문자·띄어쓰기 차이는 무시). 제목이 더 찾기 쉬우니 제목을 권장합니다.
 - `pdf`·`acmdl`·`website` 같은 드문 항목이 필요하면 그 논문을 `Pub-Manual`에 직접
-  적으세요. (`Pub-Manual`에 옮길 때는 `id`도 같이 적어 두면 번호가 고정됩니다.)
-- 같은 제목의 논문이 두 번 있으면 배포 로그에 경고가 뜹니다. 하나를 지우세요.
+  적으세요.
+- 같은 제목의 논문이 두 번 있으면 `점검 결과` 탭에 경고가 뜹니다. 하나를 지우세요.
 
 ### 새 폼을 연결하거나 질문을 바꿀 때
 
@@ -327,40 +330,41 @@ CDN(`cdn.imweb.me`)에 있었는데, 그쪽 구독이 끝나면 사이트 이미
    질문 제목이 규격 헤더와 다르면 `columns`에 대응을 적습니다
 3. 질문 문구를 나중에 고치면 `columns`의 왼쪽 값도 똑같이 고칩니다
 
-## 5. (선택) 폼 제출 시 자동 배포
+## 5. 시트에 붙이는 Apps Script (자동 배포 · 점검 결과)
 
-폼 제출 즉시 사이트를 갱신하려면, 시트에 연결된 **Apps Script**로 GitHub 배포를
-트리거합니다.
+GitHub의 "매시간" 예약 배포는 실제로는 몇 시간씩 밀리거나 건너뛰는 일이 잦습니다
+(2026년 12월 기준 하루 2~3번 정도만 실행됨). 그래서 시트 쪽 **Apps Script**가 배포를
+직접 시작하도록 해 두는 것이 주 경로이고, GitHub 예약 배포는 예비용입니다.
+
+이 스크립트(`scripts/apps-script/Code.gs`)를 붙이면:
+
+- 시트를 고치거나 폼 응답이 들어오면, 수정이 5분 동안 멈춘 뒤 자동으로 배포합니다
+  (보통 **10~15분 안에** 사이트에 반영).
+- 시트 위쪽에 **홈페이지** 메뉴가 생깁니다. **지금 사이트에 반영**을 누르면 바로
+  배포합니다(3~5분).
+- 배포 때 생긴 입력 경고를 시트의 **`점검 결과` 탭**에 보여 주고, 원하면 새 경고가
+  생길 때 **메일**로 알려 줍니다. GitHub 화면을 열 필요가 없습니다.
+
+**설정 순서 (처음 한 번)**
 
 1. GitHub에서 **Fine-grained Personal Access Token** 발급
    (Settings → Developer settings → Fine-grained tokens):
-   - Repository access: `idlearning/idlearning.github.io`
+   - Resource owner: `idlearning`, Repository access: `idlearning/idlearning.github.io`만
    - Permissions: **Actions → Read and write**
-2. 구글 시트 → **확장 프로그램 → Apps Script**에 아래 코드를 붙여넣습니다.
-   `PROJECT SETTINGS → Script properties`에 `GH_TOKEN` = 발급한 토큰을 저장합니다.
+   - 만료일은 최대한 길게. 만료되면 자동 배포가 멈추니 달력에 적어 두세요.
+2. 구글 시트 → **확장 프로그램 → Apps Script**. 기존 코드를 지우고
+   [`scripts/apps-script/Code.gs`](../scripts/apps-script/Code.gs) 내용을 그대로 붙여 넣고
+   저장(💾)합니다.
+3. Apps Script 왼쪽 **프로젝트 설정(⚙️) → 스크립트 속성 → 속성 추가**:
+   - `GH_TOKEN` = 1번에서 발급한 토큰 (필수)
+   - `NOTIFY_EMAIL` = 경고 메일을 받을 주소, 여러 명이면 쉼표로 구분 (선택)
+4. 이전에 만든 `onFormSubmit` 트리거가 있다면 트리거(⏰) 화면에서 지웁니다
+   (다음 단계에서 새로 만듭니다).
+5. 시트 탭으로 돌아와 새로고침 → 메뉴 **홈페이지 → 자동 실행 설정 (처음 한 번)** 실행 →
+   구글 권한 허용("확인되지 않은 앱" 화면이 나오면 고급 → 이동). "설정 완료"가 뜨면 끝입니다.
 
-```javascript
-// 폼 제출 시 GitHub Actions 배포 워크플로우를 트리거합니다.
-function onFormSubmit() {
-  var token = PropertiesService.getScriptProperties().getProperty("GH_TOKEN");
-  var url =
-    "https://api.github.com/repos/idlearning/idlearning.github.io" +
-    "/actions/workflows/deploy.yml/dispatches";
-  UrlFetchApp.fetch(url, {
-    method: "post",
-    contentType: "application/json",
-    headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github+json" },
-    payload: JSON.stringify({ ref: "main" }),
-    muteHttpExceptions: true,
-  });
-}
-```
-
-3. Apps Script의 **트리거(⏰) → 트리거 추가** → 함수 `onFormSubmit`,
-   이벤트 소스 **스프레드시트에서**, 이벤트 유형 **양식 제출 시**.
-
-> 토큰은 구글 클라우드(Script Properties)에만 저장되며, 공개 사이트에는 절대
-> 노출되지 않습니다.
+> 토큰은 구글 클라우드(스크립트 속성)에만 저장되며, 공개 사이트에는 노출되지 않습니다.
+> 메일은 경고 목록이 지난번과 달라졌을 때만 보내므로 같은 경고로 반복해서 오지 않습니다.
 
 ---
 
@@ -368,9 +372,10 @@ function onFormSubmit() {
 
 시트를 고친 뒤 즉시 반영하고 싶을 때:
 
-**GitHub 저장소 → Actions 탭 → "Deploy to GitHub Pages" → Run workflow → Run.**
+- **시트 메뉴 → 홈페이지 → 지금 사이트에 반영** (5번 설정 후)
+- 또는 **GitHub 저장소 → Actions 탭 → "Deploy to GitHub Pages" → Run workflow → Run.**
 
-몇 분 뒤 사이트에 반영됩니다. (스케줄 자동 반영은 기본 매시간.)
+3~5분 뒤 사이트에 반영됩니다.
 
 ---
 
@@ -379,12 +384,13 @@ function onFormSubmit() {
 - **시트를 잘못 고쳐도 사이트가 깨지나요?** 어떤 데이터의 탭을 하나라도 읽지 못하면 그
   데이터 전체가 직전 내용으로 유지되고, 나머지는 정상 반영됩니다. 시트 ID가 비어 있으면
   저장소에 커밋된 데이터를 씁니다.
-- **입력 실수는 어떻게 알 수 있나요?** GitHub 저장소 → **Actions** → 최근 배포 실행을
-  열면 상단 **Annotations**에 경고가 모여 있습니다. 예: 날짜 형식 오류(해당 소식은
-  게시 제외), 없는 이미지 경로, 드라이브 링크를 썸네일에 넣음, 알 수 없는 논문 유형,
-  중복 논문, 존재하지 않는 `연관 논문 ID`, 폼 질문 제목이 설정과 다름. 경고가 있어도
-  배포 자체는 진행됩니다.
-- **반영 주기를 바꾸려면?** `.github/workflows/deploy.yml`의 `schedule: cron` 값을
-  수정합니다(UTC 기준).
+- **입력 실수는 어떻게 알 수 있나요?** 시트의 **`점검 결과` 탭**에 마지막 배포의 경고가
+  모여 있고, `NOTIFY_EMAIL`을 설정했다면 메일로도 옵니다(5번). 예: 날짜 형식 오류(해당
+  소식은 게시 제외), 없는 이미지 경로, 알 수 없는 논문 유형, 중복 논문, 찾을 수 없는
+  `연관 논문`, 폼 질문 제목이 설정과 다름. 경고가 있어도 배포 자체는 진행됩니다.
+  (같은 내용이 GitHub → Actions → 최근 배포 실행의 **Annotations**에도 있습니다.)
+- **반영 주기를 바꾸려면?** 시트 쪽 자동 배포는 `scripts/apps-script/Code.gs`의
+  `QUIET_MINUTES`, 예비용 GitHub 예약 배포는 `.github/workflows/deploy.yml`의
+  `schedule: cron`(UTC 기준)입니다.
 - **사진/이미지는?** 저장소 `public/images/`에 올리고 시트에는 `/images/...` 경로를
   적습니다. 위 "이미지 넣는 법" 참고.

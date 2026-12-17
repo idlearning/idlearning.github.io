@@ -38,3 +38,6 @@ pnpm-lock.yaml
 *.njsproj
 *.sln
 *.sw?
+
+# Sync summary written by `bun run sync` (published as /sync-report.json).
+public/sync-report.json

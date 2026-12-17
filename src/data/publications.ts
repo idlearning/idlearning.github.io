@@ -37,9 +37,9 @@ export const getPublicationById = (id: string): Publication | undefined =>
 
 /**
  * Publications grouped by year (desc), then by type in `PUB_TYPE_ORDER`.
- * Within a year+type, items are sorted by id descending so the newest entry
- * (highest `YYYY-<t>-NNN` sequence, e.g. a fresh form submission) is on top —
- * independent of the sheet's row order.
+ * Within a year+type, items are sorted by id descending so the newest entry is
+ * on top, independent of the sheet's row order: form submissions
+ * (`YYYY-<t>-f<submitted at>`) first, then hand-numbered `YYYY-<t>-NNN`.
  */
 export function getPublicationsByYear(filter: PubType | "all") {
   const filtered = filter === "all" ? PUBLICATIONS : PUBLICATIONS.filter((p) => p.type === filter);

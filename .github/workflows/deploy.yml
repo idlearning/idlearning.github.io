@@ -11,9 +11,11 @@ on:
   # Form's Apps Script calling the workflow_dispatch API when new content is added).
   workflow_dispatch:
   # Periodically re-pull the Google Sheet so content edits go live without a code
-  # change. Hourly; adjust the cron as needed (times are UTC).
+  # change. Hourly, as a backup: GitHub often delays or skips scheduled runs
+  # (especially at :00), so the sheet's Apps Script (scripts/apps-script/Code.gs)
+  # is the main trigger. Off the top of the hour to dodge the :00 rush (UTC).
   schedule:
-    - cron: "0 * * * *"
+    - cron: "17 * * * *"
 
 # Least-privilege permissions needed to publish to Pages.
 permissions:
