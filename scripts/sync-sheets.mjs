@@ -787,9 +787,13 @@ async function loadDatasetRows(key, tabs, spreadsheetId, gidByName) {
   const headers = new Set();
   for (const { name, columns, optional } of tabs) {
     // An optional tab (e.g. a form whose response tab isn't connected yet) is
-    // skipped when it doesn't exist. It's only read when its gid is known: the
-    // gviz fallback answers an unknown tab name with the FIRST tab's data.
+    // skipped only when tab discovery worked and confirms it doesn't exist. If
+    // discovery failed we can't tell, and the gviz fallback answers an unknown
+    // tab name with the FIRST tab's data, so fail the dataset instead (its
+    // previous seed is kept rather than publishing it without the form rows).
     if (optional && gidByName?.[name] == null) {
+      if (!Object.keys(gidByName ?? {}).length)
+        throw new Error(`could not check whether optional tab "${name}" exists`);
       console.log(`[sync] ${key}: optional tab "${name}" not found — skipped.`);
       continue;
     }
